@@ -472,7 +472,34 @@ A：页面来源不对。必须通过 `http://127.0.0.1:8000` 访问，不要直
 A：LLM 账户额度不足或 Key 无效。换 Key、充值，或换其他 OpenAI 兼容模型（改 `.env` 三个变量）。
 
 **Q：没有思考过程显示？**  
-A：模型不支持 `delta.reasoning_content` 字段。换支持该字段的模型（如 qwen3.7-plus / qwen4-max 等国产模型）。
+A：模型在流式响应里没返回 `delta.reasoning_content` 字段。服务端逻辑是「有字段就推、没有就不推」，所以这是**模型/端点特性问题，不是代码 bug**。
+
+**Q：换成 qwen3-vl-plus 等模型后，思考链和 Token 统计都没了？**  
+A：**两个问题根因相同**——都是 DashScope OpenAI 兼容**流式模式**下这些可选字段默认不返回，需在请求体里显式要求：
+
+| 问题 | 直接原因 | 请求体加的参数 |
+|---|---|---|
+| 思考链不显示 | 流式默认只有 `delta.content`，不返回 `delta.reasoning_content`，服务端因此不推 `reasoning` 事件 | `"enable_thinking": true` |
+| 没有 Token 统计 | 流式每个 chunk 的 `usage` 都是 `null`，末尾也没有独立 usage chunk，累计始终为空 | `"stream_options": {"include_usage": true}` |
+
+在 `server.py` 的 `call_llm_raw()` 里，`payload` 目前只有 `model/stream/messages/temperature`（约第 136 行）。按上面两项补进去即可：
+
+```python
+payload = {
+    "model": MODEL, "stream": True, "messages": messages, "temperature": 0,
+    "enable_thinking": True,                          # 要思考链
+    "stream_options": {"include_usage": True},        # 要 token 统计
+}
+```
+
+**注意事项**：
+
+1. **`enable_thinking` 不是通用参数**：它是 DashScope / 通义系的开关。换成 DeepSeek、OpenAI 原生等模型时，该参数可能被忽略（无妨）或被严格校验的端点**拒绝并返回 400**。建议把它做成可选配置（如从 `.env` 读入 JSON 字符串 merge 进 payload），而不是写死；或在收到参数错误时自动去掉重试一次
+2. **`stream_options.include_usage` 相对通用**：属于 OpenAI 官方字段，DashScope / DeepSeek 等大多支持；不被支持时通常只是没有统计，不会报错
+3. **字段缺失时前端会自然降级**：没有 `reasoning` 事件就不显示思维链块，没有 usage 就 token 栏为空——不会出现报错，只是少了信息
+4. **验证方法**：直接 curl 打 `/api/chat`，看 SSE 里是否出现 `event: reasoning` 和 `event: usage`
+
+**结论**：换模型后这两个功能失效是预期内的模型差异。按上表加参数即可恢复；若要「换任何模型都不用改代码」，建议把这两个开关做成 `.env` 配置项（与现有 `LLM_BASE_URL` / `LLM_MODEL` / `LLM_API_KEY` 的设计一致）。
 
 **Q：历史会话没有思考过程？**  
 A：早期会话创建时代码还没把 reasoning 存进 checkpoint，只有改造后新建的会话才有完整思考过程。

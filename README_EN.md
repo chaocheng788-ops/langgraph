@@ -471,7 +471,34 @@ A: The page comes from the wrong origin. Access it through `http://127.0.0.1:800
 A: The LLM account is out of quota or the key is invalid. Switch keys, top up, or switch to another OpenAI-compatible model (change the three `.env` variables).
 
 **Q: No thinking process is displayed?**  
-A: The model does not support the `delta.reasoning_content` field. Switch to a model that does (e.g. qwen3.7-plus / qwen4-max or other Chinese models).
+A: The model does not return the `delta.reasoning_content` field in its streaming response. The server logic is "push the field if present, skip it if absent", so this is a **model/endpoint characteristic, not a code bug**.
+
+**Q: After switching to a model like qwen3-vl-plus, both the reasoning chain and token statistics disappear?**  
+A: **Both issues share the same root cause** — these optional fields are not returned by default in DashScope's OpenAI-compatible **streaming mode**, so you must explicitly request them in the request body:
+
+| Issue | Direct cause | Parameter to add to the request body |
+|---|---|---|
+| No reasoning chain | Streaming returns only `delta.content` by default and does not return `delta.reasoning_content`, so the server never pushes a `reasoning` event | `"enable_thinking": true` |
+| No token statistics | Every streaming chunk has `usage: null`, and there is no trailing standalone usage chunk, so the accumulated total stays empty | `"stream_options": {"include_usage": true}` |
+
+In `call_llm_raw()` of `server.py`, the `payload` currently contains only `model/stream/messages/temperature` (around line 136). Add the two items above:
+
+```python
+payload = {
+    "model": MODEL, "stream": True, "messages": messages, "temperature": 0,
+    "enable_thinking": True,                          # want the reasoning chain
+    "stream_options": {"include_usage": True},        # want token statistics
+}
+```
+
+**Caveats**:
+
+1. **`enable_thinking` is not a universal parameter**: it is a DashScope / Qwen-family switch. With DeepSeek, native OpenAI, or other models it may be ignored (harmless) or **rejected with HTTP 400** by strictly validating endpoints. Prefer making it an optional config (e.g. read a JSON string from `.env` and merge it into the payload) instead of hard-coding it; or automatically retry without it when a parameter error occurs
+2. **`stream_options.include_usage` is fairly universal**: an official OpenAI field supported by most compatible endpoints (DashScope, DeepSeek, etc.); when unsupported it usually just yields no statistics rather than an error
+3. **The frontend degrades gracefully when fields are missing**: no `reasoning` event means no thinking block, no usage means an empty token bar — no errors, just less information
+4. **How to verify**: curl `/api/chat` directly and check whether the SSE stream contains `event: reasoning` and `event: usage`
+
+**Conclusion**: these failures after a model switch are expected model differences. Add the parameters above to restore the features; to make it work with any model without code changes, expose these switches as `.env` configuration (consistent with the existing `LLM_BASE_URL` / `LLM_MODEL` / `LLM_API_KEY` design).
 
 **Q: Old sessions have no thinking process?**  
 A: Those sessions were created before the code stored reasoning into checkpoints; only sessions created after that change have full reasoning.
