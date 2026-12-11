@@ -1,7 +1,22 @@
+# 密钥与本地环境
 .env
-.env.*
-!.env.example
-data/
+.venv/
+
+# Python 缓存
 __pycache__/
-*.pyc
-*.pyo
+*.py[cod]
+.pytest_cache/
+
+# 运行时生成的对话历史（含个人数据，不打包/不提交）
+checkpoints.db
+checkpoints.db-shm
+checkpoints.db-wal
+
+# WorkBuddy 会话元数据（含记忆/日志，不上传）
+.workbuddy/
+
+# 本地克隆的 LangGraph 源码（editable 安装用，打包/提交时排除；他人 pip install langgraph 即可）
+langgraph/
+
+# 本地推送操作说明（不上传）
+PUSH_INSTRUCTIONS.md
